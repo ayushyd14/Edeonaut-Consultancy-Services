@@ -40,8 +40,8 @@
     </nav>
 
 
-    <div class="container">
-        <div class="col-1 chat-side">
+    <div class="container gchat">
+        <div class="g-side">
             <div class="user-pill-wrap">
                 <button type="button" class="user-pill" id="userPill" aria-expanded="false">
                     <span class="avatar" id="userAvatar"></span>
@@ -54,14 +54,21 @@
                 </div>
             </div>
 
-            <label>Filter</label>
-            <input type="text" id="filterInput" placeholder="Search employees, investors or groups" autocomplete="off">
-            <button type="button" id="newGroup" class="chat-btn new-group-btn">+ New Group</button>
+            <button type="button" id="newGroup" class="g-compose" hidden>
+                <svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor"><path d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04a1 1 0 000-1.41l-2.34-2.34a1 1 0 00-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z"/></svg>
+                New group
+            </button>
+
+            <div class="g-search">
+                <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor"><path d="M15.5 14h-.79l-.28-.27A6.47 6.47 0 0016 9.5 6.5 6.5 0 109.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/></svg>
+                <input type="text" id="filterInput" placeholder="Search chats" autocomplete="off">
+            </div>
+
             <ul class="contact-list" id="contactList"></ul>
         </div>
 
 
-        <div class="col-2 chat-main">
+        <div class="g-main chat-main">
             <div class="chat-header">
                 <div class="chat-person">
                     <span class="avatar avatar-lg" id="chatAvatar"></span>
@@ -71,9 +78,9 @@
                     </div>
                 </div>
                 <div class="chat-actions">
-                    <button type="button" id="editGroup" class="chat-btn" hidden>Edit Group</button>
-                    <button type="button" id="deleteGroup" class="chat-btn" hidden>Delete Group</button>
-                    <button type="button" id="clearChat" class="chat-btn">Clear Chat</button>
+                    <button type="button" id="editGroup" class="chat-btn" hidden>Edit group</button>
+                    <button type="button" id="deleteGroup" class="chat-btn" hidden>Delete group</button>
+                    <button type="button" id="clearChat" class="chat-btn">Clear chat</button>
                 </div>
             </div>
 
@@ -81,8 +88,10 @@
             <div class="typing" id="typing"></div>
 
             <form class="chat-form" id="chatForm" autocomplete="off">
-                <input type="text" id="messageInput" maxlength="500" placeholder="Type a message...">
-                <button type="submit" class="chat-btn">Send</button>
+                <input type="text" id="messageInput" maxlength="500" placeholder="Message (use @Name to ask one person)">
+                <button type="submit" class="send-btn" aria-label="Send">
+                    <svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor"><path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z"/></svg>
+                </button>
             </form>
         </div>
     </div>
@@ -90,9 +99,9 @@
 
     <div class="modal" id="groupModal" hidden>
         <div class="modal-box">
-            <div class="modal-title" id="groupModalTitle">New Group</div>
+            <div class="modal-title" id="groupModalTitle">New group</div>
 
-            <label>Group Name</label>
+            <label>Group name</label>
             <input type="text" id="groupName" maxlength="40" placeholder="e.g. German-French Branch" autocomplete="off">
 
             <label>Members <span class="selected-count" id="selectedCount"></span></label>
@@ -107,10 +116,12 @@
 
             <div class="modal-actions">
                 <button type="button" id="cancelGroup" class="chat-btn">Cancel</button>
-                <button type="button" id="saveGroup" class="chat-btn">Save Group</button>
+                <button type="button" id="saveGroup" class="chat-btn">Save group</button>
             </div>
         </div>
     </div>
+
+    <div class="toast-stack" id="toastStack"></div>
 
 
 

@@ -1,4 +1,4 @@
-// Profile pictures now live in js/pics.js (PROFILE_PICS and GROUP_PICS).
+// Profile pictures live in js/pics.js (PROFILE_PICS). Groups use a 4-part icon built from member pictures.
 
 const filterInput = document.getElementById("filterInput");
 const newGroupBtn = document.getElementById("newGroup");
@@ -13,8 +13,7 @@ const chatBox = document.getElementById("chatBox");
 const typingLine = document.getElementById("typing");
 const chatForm = document.getElementById("chatForm");
 const messageInput = document.getElementById("messageInput");
-
-messageInput.placeholder = "Type a message... (use @Name to ask one person)";
+const toastStack = document.getElementById("toastStack");
 
 // group modal
 const groupModal = document.getElementById("groupModal");
@@ -29,23 +28,57 @@ const cancelGroupBtn = document.getElementById("cancelGroup");
 const saveGroupBtn = document.getElementById("saveGroup");
 
 const GROUP_KEY = "__all__";              // built-in "All Employees"
-const INVESTORS_KEY = "__investors__";    // built-in "All Investors"
+const INVESTORS_KEY = "__investors__";    // built-in investors group (not shown: you are not a member)
 const GROUP_PREFIX = "g:";                // custom groups are stored as g:<id>
 const INVESTOR_PREFIX = "inv:";           // investor contacts are keyed inv:<name>|<company>
 const MAX_MESSAGES = 200;                 // per conversation
 const MAX_GROUP_REPLIES = 3;              // how many members answer in a group chat (when nobody is @mentioned)
+
+// incoming messages arrive at a random time between these two delays
+const MIN_DELAY = 30 * 1000;              // 30 seconds
+const MAX_DELAY = 30 * 60 * 1000;         // 30 minutes
+const TOAST_MS = 8000;                    // how long a notification stays
+
+// who is logged in (js/app.js)
+const me = (typeof Auth !== "undefined" && Auth.current()) || null;
+const myKey = me ? String(me.empCode) : null;
 
 // Everyone you can chat with is a "person": { kind, key, name, ... }
 let employees = loadEmployees();          // kind "employee"
 let investors = loadInvestors();          // kind "investor"
 let groups = loadGroups();
 let conversations = loadConversations();
+let unread = loadJSON("chatUnread", {});
 let activeKey = GROUP_KEY;
 let filterText = "";
 const pending = {};                       // conversationKey -> names currently "typing"
 
 let editingGroupId = null;                // null = creating a new group
 let modalSelected = new Set();            // person keys ticked in the group modal
+
+messageInput.placeholder = "Message (use @Name to ask one person)";
+newGroupBtn.hidden = !canCreateGroups();
+
+// ---------- permissions ----------
+
+// only a Group Head (Emp Designation) can create groups
+function canCreateGroups() {
+    return !!me && /group head/i.test(me.designation || "");
+}
+
+function canManage(group) {
+    if (!myKey) return false;
+    return group.owner ? group.owner === myKey : canCreateGroups();
+}
+
+function isSelf(person) {
+    return !!myKey && person.kind === "employee" && person.key === myKey;
+}
+
+// you only see (and get messages from) groups you belong to
+function isMemberOf(group) {
+    return !myKey || group.members.includes(myKey) || group.owner === myKey;
+}
 
 // ---------- profile pictures (configured in js/pics.js) ----------
 
@@ -60,24 +93,92 @@ function buildLookup(source) {
 }
 
 const personPics = buildLookup(typeof PROFILE_PICS !== "undefined" ? PROFILE_PICS : {});
-const groupPics = buildLookup(typeof GROUP_PICS !== "undefined" ? GROUP_PICS : {});
 
 function getPersonPic(person) {
     return personPics[normalizeKey(person.key)] || personPics[normalizeKey(person.name)] || null;
 }
 
-function getGroupPic(name) {
-    return groupPics[normalizeKey(name)] || null;
+// ---------- avatars: picture or coloured initial; groups are a circle split in 4 ----------
+
+const AVATAR_COLORS = ["#1a73e8", "#d93025", "#188038", "#e37400", "#9334e6", "#007b83", "#c5221f", "#b06000", "#3367d6", "#a142f4"];
+
+function colorFor(name) {
+    let h = 0;
+    for (const ch of String(name)) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+    return AVATAR_COLORS[h % AVATAR_COLORS.length];
 }
 
-// Swaps the placeholder only if the image actually loads
-function setAvatarImage(el, url) {
+function initialOf(name) {
+    const t = String(name).trim();
+    return t ? t[0].toUpperCase() : "?";
+}
+
+// initial + colour first, swapped for the picture only if it actually loads
+function paintTile(el, person) {
+    el.textContent = initialOf(person.name);
+    el.style.backgroundColor = colorFor(person.name);
+    const url = getPersonPic(person);
+    if (!url) return;
     el.dataset.pic = url;
     const img = new Image();
     img.onload = () => {
-        if (el.dataset.pic === url) el.style.backgroundImage = "url(" + JSON.stringify(url) + ")";
+        if (el.dataset.pic === url) {
+            el.style.backgroundImage = "url(" + JSON.stringify(url) + ")";
+            el.textContent = "";
+        }
     };
     img.src = url;
+}
+
+// spec: { person } or { members: [...], name }
+function fillAvatar(el, spec) {
+    el.replaceChildren();
+    el.removeAttribute("style");
+    delete el.dataset.pic;
+    el.classList.remove("group4", "g1", "g2", "g3", "g4");
+    el.classList.add("tile");
+    el.textContent = "";
+
+    if (spec.person) {
+        paintTile(el, spec.person);
+        return;
+    }
+
+    const members = (spec.members || []).slice(0, 4);
+    if (members.length === 0) {
+        paintTile(el, { name: spec.name, key: "" });
+        return;
+    }
+
+    el.classList.add("group4", "g" + members.length);
+    members.forEach(p => {
+        const tile = document.createElement("span");
+        tile.className = "gtile";
+        paintTile(tile, p);
+        el.appendChild(tile);
+    });
+}
+
+function conversationSpec(key) {
+    if (key === GROUP_KEY) return { members: employees.filter(p => !isSelf(p)), name: "All Employees" };
+    if (key === INVESTORS_KEY) return { members: investors, name: "All Investors" };
+    if (isCustomGroupKey(key)) {
+        const group = groups.find(g => GROUP_PREFIX + g.id === key);
+        return group ? { members: getGroupMembers(group).filter(p => !isSelf(p)), name: group.name } : null;
+    }
+    const person = allPeople().find(p => p.key === key);
+    return person ? { person: person } : null;
+}
+
+function conversationName(key) {
+    if (key === GROUP_KEY) return "All Employees";
+    if (key === INVESTORS_KEY) return "All Investors";
+    if (isCustomGroupKey(key)) {
+        const group = groups.find(g => GROUP_PREFIX + g.id === key);
+        return group ? group.name : "Group";
+    }
+    const person = allPeople().find(p => p.key === key);
+    return person ? person.name : "Chat";
 }
 
 // ---------- storage helpers ----------
@@ -146,6 +247,10 @@ function loadConversations() {
     return data && typeof data === "object" && !Array.isArray(data) ? data : {};
 }
 
+function saveUnread() {
+    localStorage.setItem("chatUnread", JSON.stringify(unread));
+}
+
 function addMessage(key, message) {
     conversations = loadConversations(); // re-read so other tabs aren't overwritten
     if (!conversations[key]) conversations[key] = [];
@@ -166,13 +271,17 @@ function isBuiltInGroupKey(key) {
     return key === GROUP_KEY || key === INVESTORS_KEY;
 }
 
+function isGroupKey(key) {
+    return isBuiltInGroupKey(key) || isCustomGroupKey(key);
+}
+
 function getActiveGroup() {
     if (!isCustomGroupKey(activeKey)) return null;
     return groups.find(g => GROUP_PREFIX + g.id === activeKey) || null;
 }
 
 function getActivePerson() {
-    if (isBuiltInGroupKey(activeKey) || isCustomGroupKey(activeKey)) return null;
+    if (isGroupKey(activeKey)) return null;
     return allPeople().find(p => p.key === activeKey) || null;
 }
 
@@ -181,24 +290,27 @@ function getGroupMembers(group) {
 }
 
 function isGroupChat() {
-    return isBuiltInGroupKey(activeKey) || isCustomGroupKey(activeKey);
+    return isGroupKey(activeKey);
 }
 
-// Who can answer in the open conversation
+// Who can answer in the open conversation (never yourself)
 function getResponderPool() {
-    if (activeKey === GROUP_KEY) return employees;
+    if (activeKey === GROUP_KEY) return employees.filter(p => !isSelf(p));
     if (activeKey === INVESTORS_KEY) return investors;
     const group = getActiveGroup();
-    if (group) return getGroupMembers(group);
+    if (group) return getGroupMembers(group).filter(p => !isSelf(p));
     const person = getActivePerson();
     return person ? [person] : [];
 }
 
 function ensureValidActiveKey() {
-    if (isBuiltInGroupKey(activeKey)) return;
-    if (isCustomGroupKey(activeKey) ? !getActiveGroup() : !getActivePerson()) {
-        activeKey = GROUP_KEY;
+    if (activeKey === GROUP_KEY) return;
+    if (isCustomGroupKey(activeKey)) {
+        const group = getActiveGroup();
+        if (!group || !isMemberOf(group)) activeKey = GROUP_KEY;
+        return;
     }
+    if (!getActivePerson()) activeKey = GROUP_KEY;
 }
 
 function matchesQuery(person, query) {
@@ -214,116 +326,142 @@ function formatTime(timestamp) {
     return new Date(timestamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
-function buildContact(name, key, isGroup, picUrl) {
-    const item = document.createElement("li");
-    item.className = "contact" + (activeKey === key ? " active" : "");
+function formatListTime(timestamp) {
+    const d = new Date(timestamp);
+    return d.toDateString() === new Date().toDateString()
+        ? formatTime(timestamp)
+        : d.toLocaleDateString([], { day: "numeric", month: "short" });
+}
+
+function formatDay(timestamp) {
+    const d = new Date(timestamp);
+    const today = new Date();
+    const yesterday = new Date();
+    yesterday.setDate(today.getDate() - 1);
+    if (d.toDateString() === today.toDateString()) return "Today";
+    if (d.toDateString() === yesterday.toDateString()) return "Yesterday";
+    return d.toLocaleDateString([], { weekday: "short", day: "numeric", month: "short", year: "numeric" });
+}
+
+function lastTime(key) {
+    const list = conversations[key] || [];
+    return list.length ? list[list.length - 1].time : 0;
+}
+
+function snippetFor(key) {
+    const list = conversations[key] || [];
+    const last = list[list.length - 1];
+    if (!last) return "";
+    if (last.mine) return "You: " + last.text;
+    return (isGroupKey(key) ? last.from + ": " : "") + last.text;
+}
+
+// All Employees, groups you are in, then every person you can chat with
+function buildConversationList() {
+    const items = [{ key: GROUP_KEY, name: "All Employees", group: true }];
+    groups.filter(isMemberOf).forEach(g => items.push({ key: GROUP_PREFIX + g.id, name: g.name, group: true }));
+    employees.filter(p => !isSelf(p)).forEach(p => items.push({ key: p.key, name: p.name, person: p }));
+    investors.forEach(p => items.push({ key: p.key, name: p.name, person: p }));
+    return items;
+}
+
+function buildContact(item) {
+    const row = document.createElement("li");
+    const count = unread[item.key] || 0;
+    row.className = "contact" + (activeKey === item.key ? " active" : "") + (count ? " unread" : "");
 
     const avatar = document.createElement("span");
-    avatar.className = "avatar" + (isGroup ? " avatar-group" : "");
-    if (picUrl) setAvatarImage(avatar, picUrl);
+    avatar.className = "avatar";
+    fillAvatar(avatar, conversationSpec(item.key) || { name: item.name });
 
-    const label = document.createElement("span");
-    label.className = "contact-name";
-    label.textContent = name;
+    const text = document.createElement("div");
+    text.className = "contact-text";
 
-    item.appendChild(avatar);
-    item.appendChild(label);
-    item.addEventListener("click", () => selectConversation(key));
-    return item;
-}
+    const top = document.createElement("div");
+    top.className = "contact-top";
+    const name = document.createElement("span");
+    name.className = "contact-name";
+    name.textContent = item.name;
+    const time = document.createElement("span");
+    time.className = "contact-time";
+    time.textContent = lastTime(item.key) ? formatListTime(lastTime(item.key)) : "";
+    top.appendChild(name);
+    top.appendChild(time);
 
-function addSection(text) {
-    const heading = document.createElement("li");
-    heading.className = "contact-section";
-    heading.textContent = text;
-    contactList.appendChild(heading);
-}
+    const bottom = document.createElement("div");
+    bottom.className = "contact-bottom";
+    const snippet = document.createElement("span");
+    snippet.className = "contact-snippet";
+    snippet.textContent = snippetFor(item.key);
+    bottom.appendChild(snippet);
+    if (count) {
+        const dot = document.createElement("span");
+        dot.className = "contact-dot";
+        dot.textContent = count > 99 ? "99+" : String(count);
+        bottom.appendChild(dot);
+    }
 
-function addNote(text) {
-    const note = document.createElement("li");
-    note.className = "contact-empty";
-    note.textContent = text;
-    contactList.appendChild(note);
+    text.appendChild(top);
+    text.appendChild(bottom);
+    row.appendChild(avatar);
+    row.appendChild(text);
+    row.addEventListener("click", () => selectConversation(item.key));
+    return row;
 }
 
 function renderContacts() {
     contactList.replaceChildren();
 
-    addSection("Groups");
-    contactList.appendChild(buildContact("All Employees", GROUP_KEY, true, getGroupPic("All Employees")));
-    contactList.appendChild(buildContact("All Investors", INVESTORS_KEY, true, getGroupPic("All Investors")));
-
     const query = filterText.trim().toLowerCase();
+    const items = buildConversationList()
+        .filter(item => !query || item.name.toLowerCase().includes(query) || (item.person && matchesQuery(item.person, query)))
+        .sort((a, b) => {
+            const ta = lastTime(a.key);
+            const tb = lastTime(b.key);
+            return ta !== tb ? tb - ta : a.name.localeCompare(b.name);
+        });
 
-    const groupMatches = groups.filter(g => !query || g.name.toLowerCase().includes(query));
-    groupMatches.forEach(g => contactList.appendChild(buildContact(g.name, GROUP_PREFIX + g.id, true, getGroupPic(g.name))));
-
-    if (employees.length === 0 && investors.length === 0) {
-        addNote("No employees or investors yet. Add some on the Employee Database or Investors page.");
+    if (items.length === 0) {
+        const note = document.createElement("li");
+        note.className = "contact-empty";
+        note.textContent = "Nothing matches your search.";
+        contactList.appendChild(note);
         return;
     }
 
-    const employeeMatches = employees.filter(p => matchesQuery(p, query));
-    const investorMatches = investors.filter(p => matchesQuery(p, query));
-
-    if (employeeMatches.length === 0 && investorMatches.length === 0 && groupMatches.length === 0) {
-        addNote("Nothing matches your filter.");
-        return;
-    }
-
-    if (employeeMatches.length > 0) {
-        addSection("Employees");
-        employeeMatches.forEach(p => contactList.appendChild(buildContact(p.name, p.key, false, getPersonPic(p))));
-    }
-
-    if (investorMatches.length > 0) {
-        addSection("Investors");
-        investorMatches.forEach(p => contactList.appendChild(buildContact(p.name, p.key, false, getPersonPic(p))));
-    }
+    items.forEach(item => contactList.appendChild(buildContact(item)));
 }
 
 function renderHeader() {
     const group = getActiveGroup();
     const person = getActivePerson();
 
-    chatAvatar.className = "avatar avatar-lg" + (isGroupChat() ? " avatar-group" : "");
-    chatAvatar.style.backgroundImage = "";
-    delete chatAvatar.dataset.pic;
+    chatAvatar.className = "avatar avatar-lg";
+    fillAvatar(chatAvatar, conversationSpec(activeKey) || { name: conversationName(activeKey) });
+    chatTitle.textContent = conversationName(activeKey);
 
-    let title = "All Employees";
-    let headerPic = getGroupPic("All Employees");
-
+    let sub = "";
     if (group) {
-        title = group.name;
-        headerPic = getGroupPic(group.name);
+        const names = getGroupMembers(group).filter(p => !isSelf(p)).map(m => m.name);
+        sub = "Members: " + ["You"].concat(names).join(", ");
+    } else if (activeKey === GROUP_KEY) {
+        sub = plural(employees.length, "member");
     } else if (person) {
-        title = person.name;
-        headerPic = getPersonPic(person);
-    } else if (activeKey === INVESTORS_KEY) {
-        title = "All Investors";
-        headerPic = getGroupPic("All Investors");
+        sub = person.kind === "investor"
+            ? "Investor" + (person.company ? " · " + person.company : "")
+            : [person.designation, person.country].filter(Boolean).join(" · ");
     }
+    chatSub.textContent = sub;
+    chatSub.hidden = !sub;
 
-    chatTitle.textContent = title;
-    if (headerPic) setAvatarImage(chatAvatar, headerPic);
-
-    if (group) {
-        const names = getGroupMembers(group).map(m => m.name);
-        chatSub.textContent = names.length ? "Members: " + names.join(", ") : "No members left in this group";
-        chatSub.hidden = false;
-    } else {
-        chatSub.textContent = "";
-        chatSub.hidden = true;
-    }
-
-    editGroupBtn.hidden = !group;
-    deleteGroupBtn.hidden = !group;
+    editGroupBtn.hidden = !(group && canManage(group));
+    deleteGroupBtn.hidden = !(group && canManage(group));
 }
 
 function emptyChatMessage() {
-    if (activeKey === GROUP_KEY) return "No employees yet. Add some on the Employee Database page.";
+    if (activeKey === GROUP_KEY) return "No other employees yet. Add some on the Employee Database page.";
     if (activeKey === INVESTORS_KEY) return "No investors yet. Add some on the Investors page.";
-    return "This group has no members left. Use Edit Group to add some.";
+    return "Nobody else is in this group. Use Edit group to add people.";
 }
 
 function renderMessages() {
@@ -337,21 +475,50 @@ function renderMessages() {
     } else if (list.length === 0) {
         showEmpty("No messages yet. Say something!");
     } else {
+        let lastDay = "";
         list.forEach(m => {
-            const wrapper = document.createElement("div");
-            wrapper.className = "msg" + (m.mine ? " mine" : "");
+            const day = new Date(m.time).toDateString();
+            if (day !== lastDay) {
+                const divider = document.createElement("div");
+                divider.className = "day-divider";
+                divider.textContent = formatDay(m.time);
+                chatBox.appendChild(divider);
+                lastDay = day;
+            }
 
-            const meta = document.createElement("div");
-            meta.className = "msg-meta";
-            meta.textContent = (m.mine ? "You" : m.from) + " · " + formatTime(m.time);
+            const row = document.createElement("div");
+            row.className = "msg-row" + (m.mine ? " mine" : "");
+
+            if (!m.mine) {
+                const av = document.createElement("span");
+                av.className = "avatar avatar-sm";
+                const sender = allPeople().find(p => p.name === m.from);
+                fillAvatar(av, { person: sender || { name: m.from, key: "" } });
+                row.appendChild(av);
+            }
+
+            const bubble = document.createElement("div");
+            bubble.className = "msg";
+
+            if (!m.mine && isGroupChat()) {
+                const name = document.createElement("div");
+                name.className = "msg-name";
+                name.textContent = m.from;
+                bubble.appendChild(name);
+            }
 
             const text = document.createElement("div");
             text.className = "msg-text";
             text.textContent = m.text;
 
-            wrapper.appendChild(meta);
-            wrapper.appendChild(text);
-            chatBox.appendChild(wrapper);
+            const time = document.createElement("div");
+            time.className = "msg-time";
+            time.textContent = formatTime(m.time);
+
+            bubble.appendChild(text);
+            bubble.appendChild(time);
+            row.appendChild(bubble);
+            chatBox.appendChild(row);
         });
         chatBox.scrollTop = chatBox.scrollHeight;
     }
@@ -379,6 +546,10 @@ function updateTyping() {
 
 function selectConversation(key) {
     activeKey = key;
+    if (unread[key]) {
+        delete unread[key];
+        saveUnread();
+    }
     renderContacts();
     renderHeader();
     renderMessages();
@@ -386,14 +557,99 @@ function selectConversation(key) {
     messageInput.focus();
 }
 
+// ---------- notifications: toasts slide in from the bottom right ----------
+
+function showToast(key, from, text) {
+    const spec = conversationSpec(key);
+    if (!spec) return;
+
+    const toast = document.createElement("div");
+    toast.className = "toast";
+
+    const head = document.createElement("div");
+    head.className = "toast-head";
+
+    const avatar = document.createElement("span");
+    avatar.className = "avatar";
+    fillAvatar(avatar, spec);
+
+    const name = document.createElement("div");
+    name.className = "toast-name";
+    name.textContent = conversationName(key);
+
+    const close = document.createElement("button");
+    close.type = "button";
+    close.className = "toast-close";
+    close.setAttribute("aria-label", "Dismiss");
+    close.textContent = "\u00D7";
+
+    head.appendChild(avatar);
+    head.appendChild(name);
+    head.appendChild(close);
+
+    const body = document.createElement("div");
+    body.className = "toast-text";
+    body.textContent = (isGroupKey(key) ? from + ": " : "") + text;
+
+    const bar = document.createElement("div");
+    bar.className = "toast-bar";
+    bar.style.animationDuration = TOAST_MS + "ms";
+
+    toast.appendChild(head);
+    toast.appendChild(body);
+    toast.appendChild(bar);
+
+    const dismiss = () => {
+        if (toast.classList.contains("leaving")) return;
+        toast.classList.add("leaving");
+        setTimeout(() => toast.remove(), 300);
+    };
+
+    close.addEventListener("click", (event) => {
+        event.stopPropagation();
+        dismiss();
+    });
+    toast.addEventListener("click", () => {
+        selectConversation(key);
+        dismiss();
+    });
+    setTimeout(dismiss, TOAST_MS);
+
+    toastStack.appendChild(toast);
+    while (toastStack.children.length > 4) toastStack.firstChild.remove();
+}
+
+// a message from someone else lands in a conversation
+function deliverIncoming(key, from, text) {
+    addMessage(key, { mine: false, from: from, text: text, time: Date.now() });
+
+    if (activeKey === key) {
+        renderMessages();
+    } else {
+        unread[key] = (unread[key] || 0) + 1;
+        saveUnread();
+        showToast(key, from, text);
+    }
+    renderContacts();
+}
+
 // ---------- group modal (create / edit) ----------
 
 function openGroupModal(group) {
+    if (!group && !canCreateGroups()) {
+        alert("Only a Group Head can create groups.");
+        return;
+    }
+    if (group && !canManage(group)) {
+        alert("Only the group's creator can edit it.");
+        return;
+    }
+
     editingGroupId = group ? group.id : null;
-    groupModalTitle.textContent = group ? "Edit Group" : "New Group";
+    groupModalTitle.textContent = group ? "Edit group" : "New group";
     groupNameInput.value = group ? group.name : "";
     memberFilter.value = "";
-    modalSelected = new Set(group ? group.members : []);
+    modalSelected = new Set(group ? group.members.filter(k => k !== myKey) : []);
     renderMemberList();
     groupModal.hidden = false;
     groupNameInput.focus();
@@ -405,7 +661,7 @@ function closeGroupModal() {
 
 function getShownMembers() {
     const query = memberFilter.value.trim().toLowerCase();
-    return allPeople().filter(p => matchesQuery(p, query));
+    return allPeople().filter(p => !isSelf(p) && matchesQuery(p, query));
 }
 
 function updateSelectedCount() {
@@ -416,10 +672,10 @@ function renderMemberList() {
     memberList.replaceChildren();
     updateSelectedCount();
 
-    if (allPeople().length === 0) {
+    if (allPeople().filter(p => !isSelf(p)).length === 0) {
         const none = document.createElement("div");
         none.className = "member-empty";
-        none.textContent = "No employees or investors yet.";
+        none.textContent = "No other employees or investors yet.";
         memberList.appendChild(none);
         return;
     }
@@ -460,6 +716,11 @@ function renderMemberList() {
 }
 
 function saveGroup() {
+    if (!editingGroupId && !canCreateGroups()) {
+        alert("Only a Group Head can create groups.");
+        return;
+    }
+
     const name = groupNameInput.value.trim();
     if (!name) {
         alert("Please enter a group name.");
@@ -471,28 +732,30 @@ function saveGroup() {
         alert("Pick at least one person.");
         return;
     }
+    if (myKey) members.push(myKey); // the creator is always in the group
 
     groups = loadGroups(); // re-read so other tabs aren't overwritten
     let key = null;
 
     if (editingGroupId) {
         const existing = groups.find(g => g.id === editingGroupId);
-        if (existing) {
+        if (existing && canManage(existing)) {
             existing.name = name;
             existing.members = members;
+            if (!existing.owner && myKey) existing.owner = myKey;
             key = GROUP_PREFIX + existing.id;
         }
     }
 
-    if (!key) {
+    if (!key && !editingGroupId) {
         const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
-        groups.push({ id: id, name: name, members: members });
+        groups.push({ id: id, name: name, members: members, owner: myKey });
         key = GROUP_PREFIX + id;
     }
 
     saveGroups();
     closeGroupModal();
-    selectConversation(key);
+    selectConversation(key || GROUP_KEY);
 }
 
 // ---------- @mentions ----------
@@ -1129,12 +1392,71 @@ function scheduleReply(key, person, userText, delay) {
         const index = names.indexOf(person.name);
         if (index !== -1) names.splice(index, 1);
 
-        addMessage(key, { mine: false, from: person.name, text: getReply(person, userText), time: Date.now() });
+        deliverIncoming(key, person.name, getReply(person, userText));
+        updateTyping();
+    }, delay);
+}
 
-        if (activeKey === key) {
-            renderMessages();
-            updateTyping();
-        }
+// ---------- random incoming messages (30 seconds to 30 minutes apart) ----------
+
+const casualPings = [
+    "Got a minute?",
+    "Can you take a look at this when you're free?",
+    "Are we still on for the sync?",
+    "Did you see the latest update?",
+    "Coffee later?"
+];
+
+// a message built from the databases, or a casual ping
+function incomingText(person) {
+    if (person.kind === "investor") {
+        return pick([
+            projectInvestorReply,
+            clientInvestorReply,
+            () => pick(investorFallbacks),
+            () => "Send me the latest numbers when you can."
+        ])();
+    }
+
+    const topics = [serverTopic, commitTopic, projectTopic, clientTopic, assetTopic, departmentTopic]
+        .map(fn => fn(person))
+        .filter(t => !/^(There are no|The commit log is empty)/.test(t.summary));
+
+    if (topics.length && Math.random() < 0.7) {
+        const t = pick(topics);
+        return pick(["Heads up: ", "FYI: ", "Quick update: "]) + t.summary + (t.take ? " " + t.take : "");
+    }
+    return pick(casualPings);
+}
+
+// only personal chats and groups you belong to can send you messages
+function sendRandomIncoming() {
+    const groupSources = [{ key: GROUP_KEY, pool: employees.filter(p => !isSelf(p)) }]
+        .concat(groups.filter(isMemberOf).map(g => ({
+            key: GROUP_PREFIX + g.id,
+            pool: getGroupMembers(g).filter(p => !isSelf(p))
+        })))
+        .filter(source => source.pool.length > 0);
+
+    const personal = employees.filter(p => !isSelf(p)).concat(investors);
+
+    const useGroup = groupSources.length > 0 && (personal.length === 0 || Math.random() < 0.35);
+
+    if (useGroup) {
+        const source = pick(groupSources);
+        const sender = pick(source.pool);
+        deliverIncoming(source.key, sender.name, incomingText(sender));
+    } else if (personal.length) {
+        const sender = pick(personal);
+        deliverIncoming(sender.key, sender.name, incomingText(sender));
+    }
+}
+
+function scheduleIncoming() {
+    const delay = MIN_DELAY + Math.random() * (MAX_DELAY - MIN_DELAY);
+    setTimeout(() => {
+        sendRandomIncoming();
+        scheduleIncoming();
     }, delay);
 }
 
@@ -1162,10 +1484,12 @@ chatForm.addEventListener("submit", (event) => {
             time: Date.now()
         });
         renderMessages();
+        renderContacts();
         return;
     }
 
     renderMessages();
+    renderContacts();
 
     // @mentioned people answer alone; otherwise the usual rules apply
     const responders = parsed.people.length > 0
@@ -1192,6 +1516,7 @@ clearChat.addEventListener("click", () => {
         delete conversations[activeKey];
         localStorage.setItem("chatData", JSON.stringify(conversations));
         renderMessages();
+        renderContacts();
     }
 });
 
@@ -1204,13 +1529,15 @@ editGroupBtn.addEventListener("click", () => {
 
 deleteGroupBtn.addEventListener("click", () => {
     const group = getActiveGroup();
-    if (!group) return;
+    if (!group || !canManage(group)) return;
     if (confirm('Delete the group "' + group.name + '" and its messages?')) {
         groups = loadGroups().filter(g => g.id !== group.id);
         saveGroups();
         conversations = loadConversations();
         delete conversations[GROUP_PREFIX + group.id];
         localStorage.setItem("chatData", JSON.stringify(conversations));
+        delete unread[GROUP_PREFIX + group.id];
+        saveUnread();
         selectConversation(GROUP_KEY);
     }
 });
@@ -1252,7 +1579,9 @@ window.addEventListener("storage", (event) => {
     } else if (event.key === "chatData") {
         conversations = loadConversations();
         renderMessages();
+        renderContacts();
     }
 });
 
 selectConversation(GROUP_KEY);
+scheduleIncoming();
