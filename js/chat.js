@@ -1,4 +1,5 @@
 // Profile pictures live in js/pics.js (PROFILE_PICS). Groups use a 4-part icon built from member pictures.
+// Incoming popup messages come from js/messages.js (INCOMING).
 
 const filterInput = document.getElementById("filterInput");
 const newGroupBtn = document.getElementById("newGroup");
@@ -34,9 +35,14 @@ const INVESTOR_PREFIX = "inv:";           // investor contacts are keyed inv:<na
 const MAX_MESSAGES = 200;                 // per conversation
 const MAX_GROUP_REPLIES = 3;              // how many members answer in a group chat (when nobody is @mentioned)
 
-// incoming messages arrive at a random time between these two delays
+// incoming messages arrive in bursts; the gap between bursts is random between these two delays
 const MIN_DELAY = 30 * 1000;              // 30 seconds
 const MAX_DELAY = 30 * 60 * 1000;         // 30 minutes
+const BURST_MIN = 2;                      // messages per burst
+const BURST_MAX = 6;
+const BURST_GAP_MIN = 1500;               // pause between messages inside a burst
+const BURST_GAP_MAX = 6000;
+const THREAD_CHANCE = 0.4;                // chance the next message continues the same chat
 const TOAST_MS = 8000;                    // how long a notification stays
 
 // who is logged in (js/app.js)
@@ -619,7 +625,7 @@ function showToast(key, from, text) {
     while (toastStack.children.length > 4) toastStack.firstChild.remove();
 }
 
-// a message from someone else lands in a conversation
+// a message from someone else lands in that specific conversation (and pops up if you're elsewhere)
 function deliverIncoming(key, from, text) {
     addMessage(key, { mine: false, from: from, text: text, time: Date.now() });
 
@@ -1397,66 +1403,86 @@ function scheduleReply(key, person, userText, delay) {
     }, delay);
 }
 
-// ---------- random incoming messages (30 seconds to 30 minutes apart) ----------
+// ---------- random incoming messages: bursts of hardcoded messages from js/messages.js ----------
 
-const casualPings = [
-    "Got a minute?",
-    "Can you take a look at this when you're free?",
-    "Are we still on for the sync?",
-    "Did you see the latest update?",
-    "Coffee later?"
-];
+const messageBags = {};   // poolName -> shuffled indexes left, so nothing repeats until the pool is used up
 
-// a message built from the databases, or a casual ping
-function incomingText(person) {
-    if (person.kind === "investor") {
-        return pick([
-            projectInvestorReply,
-            clientInvestorReply,
-            () => pick(investorFallbacks),
-            () => "Send me the latest numbers when you can."
-        ])();
+function drawMessage(poolName) {
+    const source = (typeof INCOMING !== "undefined" && INCOMING[poolName]) || [];
+    if (source.length === 0) return null;
+
+    if (!messageBags[poolName] || messageBags[poolName].length === 0) {
+        messageBags[poolName] = source.map((_, i) => i).sort(() => Math.random() - 0.5);
     }
-
-    const topics = [serverTopic, commitTopic, projectTopic, clientTopic, assetTopic, departmentTopic]
-        .map(fn => fn(person))
-        .filter(t => !/^(There are no|The commit log is empty)/.test(t.summary));
-
-    if (topics.length && Math.random() < 0.7) {
-        const t = pick(topics);
-        return pick(["Heads up: ", "FYI: ", "Quick update: "]) + t.summary + (t.take ? " " + t.take : "");
-    }
-    return pick(casualPings);
+    const first = me ? String(me.fullName).split(" ")[0] : "there";
+    return source[messageBags[poolName].pop()].replace(/\{me\}/g, first);
 }
 
 // only personal chats and groups you belong to can send you messages
-function sendRandomIncoming() {
-    const groupSources = [{ key: GROUP_KEY, pool: employees.filter(p => !isSelf(p)) }]
+function buildIncoming(prev) {
+    const targets = [];
+
+    employees.filter(p => !isSelf(p)).concat(investors).forEach(p => {
+        targets.push({ key: p.key, group: false, pool: [p] });
+    });
+
+    const groupTargets = [{ key: GROUP_KEY, group: true, pool: employees.filter(p => !isSelf(p)) }]
         .concat(groups.filter(isMemberOf).map(g => ({
             key: GROUP_PREFIX + g.id,
+            group: true,
             pool: getGroupMembers(g).filter(p => !isSelf(p))
         })))
-        .filter(source => source.pool.length > 0);
+        .filter(t => t.pool.length > 0);
 
-    const personal = employees.filter(p => !isSelf(p)).concat(investors);
+    const personalTargets = targets;
+    if (personalTargets.length === 0 && groupTargets.length === 0) return null;
 
-    const useGroup = groupSources.length > 0 && (personal.length === 0 || Math.random() < 0.35);
+    let target = null;
 
-    if (useGroup) {
-        const source = pick(groupSources);
-        const sender = pick(source.pool);
-        deliverIncoming(source.key, sender.name, incomingText(sender));
-    } else if (personal.length) {
-        const sender = pick(personal);
-        deliverIncoming(sender.key, sender.name, incomingText(sender));
+    // sometimes keep going in the same chat, like a real conversation
+    if (prev && Math.random() < THREAD_CHANCE) {
+        target = personalTargets.concat(groupTargets).find(t => t.key === prev.key) || null;
+    }
+
+    if (!target) {
+        const useGroup = groupTargets.length > 0 && (personalTargets.length === 0 || Math.random() < 0.35);
+        target = pick(useGroup ? groupTargets : personalTargets);
+    }
+
+    const sender = pick(target.pool);
+    const poolName = target.group ? "group" : (sender.kind === "investor" ? "investor" : "employee");
+    const text = drawMessage(poolName);
+    if (!text) return null;
+
+    return { key: target.key, from: sender.name, text: text };
+}
+
+// several messages in a row, a few seconds apart
+function sendBurst() {
+    const count = BURST_MIN + Math.floor(Math.random() * (BURST_MAX - BURST_MIN + 1));
+    let prev = null;
+    let at = 0;
+
+    for (let i = 0; i < count; i++) {
+        at += BURST_GAP_MIN + Math.random() * (BURST_GAP_MAX - BURST_GAP_MIN);
+        setTimeout(() => {
+            const message = buildIncoming(prev);
+            if (!message) return;
+            prev = message;
+            deliverIncoming(message.key, message.from, message.text);
+        }, at);
     }
 }
 
-function scheduleIncoming() {
-    const delay = MIN_DELAY + Math.random() * (MAX_DELAY - MIN_DELAY);
+// first burst 30 to 90 seconds after load, then random gaps (30 s to 30 min) that lean short
+function scheduleIncoming(first) {
+    const delay = first
+        ? MIN_DELAY + Math.random() * 60000
+        : MIN_DELAY + Math.pow(Math.random(), 2) * (MAX_DELAY - MIN_DELAY);
+
     setTimeout(() => {
-        sendRandomIncoming();
-        scheduleIncoming();
+        sendBurst();
+        scheduleIncoming(false);
     }, delay);
 }
 
@@ -1584,4 +1610,4 @@ window.addEventListener("storage", (event) => {
 });
 
 selectConversation(GROUP_KEY);
-scheduleIncoming();
+scheduleIncoming(true);
