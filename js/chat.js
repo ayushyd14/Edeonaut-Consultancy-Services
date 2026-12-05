@@ -36,12 +36,12 @@ const MAX_MESSAGES = 200;                 // per conversation
 const MAX_GROUP_REPLIES = 3;              // how many members answer in a group chat (when nobody is @mentioned)
 
 // incoming messages arrive in bursts; the gap between bursts is random between these two delays
-const MIN_DELAY = 30 * 1000;              // 30 seconds
-const MAX_DELAY = 30 * 60 * 1000;         // 30 minutes
-const BURST_MIN = 2;                      // messages per burst
-const BURST_MAX = 6;
-const BURST_GAP_MIN = 1500;               // pause between messages inside a burst
-const BURST_GAP_MAX = 6000;
+const MIN_DELAY = 5 * 1000;               // 5 seconds
+const MAX_DELAY = 90 * 1000;              // 90 seconds
+const BURST_MIN = 3;                      // messages per burst
+const BURST_MAX = 8;
+const BURST_GAP_MIN = 1000;               // pause between messages inside a burst
+const BURST_GAP_MAX = 4000;
 const THREAD_CHANCE = 0.4;                // chance the next message continues the same chat
 const TOAST_MS = 8000;                    // how long a notification stays
 
@@ -1420,11 +1420,11 @@ function drawMessage(poolName) {
 
 // only personal chats and groups you belong to can send you messages
 function buildIncoming(prev) {
-    const targets = [];
-
-    employees.filter(p => !isSelf(p)).concat(investors).forEach(p => {
-        targets.push({ key: p.key, group: false, pool: [p] });
-    });
+    const personalTargets = employees.filter(p => !isSelf(p)).concat(investors).map(p => ({
+        key: p.key,
+        group: false,
+        pool: [p]
+    }));
 
     const groupTargets = [{ key: GROUP_KEY, group: true, pool: employees.filter(p => !isSelf(p)) }]
         .concat(groups.filter(isMemberOf).map(g => ({
@@ -1434,7 +1434,6 @@ function buildIncoming(prev) {
         })))
         .filter(t => t.pool.length > 0);
 
-    const personalTargets = targets;
     if (personalTargets.length === 0 && groupTargets.length === 0) return null;
 
     let target = null;
@@ -1474,11 +1473,11 @@ function sendBurst() {
     }
 }
 
-// first burst 30 to 90 seconds after load, then random gaps (30 s to 30 min) that lean short
+// first burst 3 to 8 seconds after load, then random gaps between MIN_DELAY and MAX_DELAY
 function scheduleIncoming(first) {
     const delay = first
-        ? MIN_DELAY + Math.random() * 60000
-        : MIN_DELAY + Math.pow(Math.random(), 2) * (MAX_DELAY - MIN_DELAY);
+        ? 3000 + Math.random() * 5000
+        : MIN_DELAY + Math.random() * (MAX_DELAY - MIN_DELAY);
 
     setTimeout(() => {
         sendBurst();
