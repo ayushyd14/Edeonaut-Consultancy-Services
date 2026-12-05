@@ -1414,8 +1414,17 @@ function drawMessage(poolName) {
     if (!messageBags[poolName] || messageBags[poolName].length === 0) {
         messageBags[poolName] = source.map((_, i) => i).sort(() => Math.random() - 0.5);
     }
+
     const first = me ? String(me.fullName).split(" ")[0] : "there";
-    return source[messageBags[poolName].pop()].replace(/\{me\}/g, first);
+    const projects = loadList("projectData").filter(p => p && p.codename);
+    const clients = loadList("clientData").filter(c => c && c.clientName);
+    const project = projects.length ? pick(projects).codename : "the release";
+    const client = clients.length ? pick(clients).clientName : "the client";
+
+    return source[messageBags[poolName].pop()]
+        .replace(/\{me\}/g, first)
+        .replace(/\{project\}/g, project)
+        .replace(/\{client\}/g, client);
 }
 
 // only personal chats and groups you belong to can send you messages
